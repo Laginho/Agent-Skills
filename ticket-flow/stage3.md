@@ -54,6 +54,12 @@ The findings follow. "Needs your call" is for anything the reviewer is not
 confident about, including a small fix it made itself that it would rather have
 a human glance at. A wrong "Approve" costs more than a held ticket.
 
+**Risk paths raise `Review:`.** When the bindings have a `Risk paths:` regex,
+match it against the ticket's changed files (`git diff --name-only <base>...<ticket branch>`,
+review fixes included). Any match: set `Review: human` in the closing commit and
+put `Risk path: <matching files>` right under the verdict line. No match leaves
+`Review:` as stage 1 wrote it; stage 3 never lowers a `human`.
+
 **Delivery disclosures.** Before closing, record `Acceptance: passed | <evidence link>`,
 `Acceptance: pending | <what remains and evidence>`, or `Acceptance: unknown`.
 This describes product acceptance; `Verdict: Approve` describes the ticket's

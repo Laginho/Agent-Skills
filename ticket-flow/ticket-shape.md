@@ -63,8 +63,9 @@ Additions:
   others and against the physics or spec it rests on.
 - **`Review:`.** Who clicks merge. `agent` (the default when the line is missing)
   lets stage 3 merge an approved PR itself; `human` holds the PR for the person.
-  Stage 1 sets it when writing the ticket — the author decides what they want to
-  see, not the reviewer. Inside a session branch (`SKILL.md`, "Dispatch on a bare ID") nothing is held: `human`
+  Stage 1 writes `human` only when the human asked to see this ticket; risk is
+  not a guess at writing time: stage 3 raises it from the changed files when the
+  bindings have `Risk paths:` (`stage3.md`). Inside a session branch (`SKILL.md`, "Dispatch on a bare ID") nothing is held: `human`
   only puts the ticket at the top of the session PR.
 - **`Difficulty:`.** Which implementer the driver sends: `hard` gets the lineup's
   `hard` model, `normal` (the default when the line is missing) gets stage 2's.
