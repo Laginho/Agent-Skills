@@ -109,6 +109,12 @@ an independent review or revert before resuming.) A new implementation defect go
 old defect missed by review gets one consolidated review of the affected paths
 before the next implementation; a contract gap goes to stage 1/proxy; a regression
 caused by review advice requires correcting that advice first. Causes can coexist.
+Both reviews reopening on one open criterion (a test that must go red without
+pinning the wording, a distinction with no rule for when its two sides collide)
+is a contract gap, even when the findings read as stage 2 misses: before
+`to-implement`, the ticket gets a closed list or an oracle table (each case with
+its expected reading) and the rule that a reviewer-built probe outside it is an
+observation, through the proxy when it changes the contract.
 Use the proxy for a contract decision as in section 4. Commit the diagnosis and
 only then restore `to-implement` when the repair is concrete, on the session and
 the retained ticket branch if it has a different Stage. Keep unresolved decisions

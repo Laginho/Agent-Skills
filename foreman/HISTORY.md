@@ -13,3 +13,4 @@ carry no dates. When a run changes a rule, add its line here.
 - **Close codex exec's stdin.** Measured 2026-10-02: 10 minutes lost waiting on stdin.
 - **Report build.** Measured 2026-10-01: a `codex update` deleted the bundled Tectonic.
 - **Review the session PR at the end of the run.** Measured 2026-11-07 (EasyMath ui-nova): the PR gate (`check:full`, `por-casa`) runs only in `pr-review-loop`, so the human opened a PR whose full gate nobody had run; Bruno asked for the loop to close every run.
+- **Close an open criterion at the second reopen.** Measured 2026-11-28 (EasyMath u6-c2): CONT-264, CONT-266 and CONT-267 reopened 14 times on one open criterion (US$ 150 of the run's 275) until the proxy fixed a closed rule; CLEAN-238 merged one round after its oracle table went into the ticket.
