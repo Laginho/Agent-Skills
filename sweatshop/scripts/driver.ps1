@@ -72,6 +72,7 @@ $Base   = [regex]::Match($block, 'Base branch:\s*`([^`]+)`').Groups[1].Value
 $TestFiles = '(?i)(^|/)(tests?|__tests__|__snapshots__|fixtures|integration_test|androidTest|e2e)/|\.(test|spec)\.[^/.]+$|[_-](test|spec)\.(go|dart|py|js|jsx|mjs|cjs|ts|tsx|rb|exs)$|(^|/)test_[^/]+$'
 $extraTests = [regex]::Match($block, 'Test files:\s*`([^`]+)`').Groups[1].Value
 if ($extraTests) { $TestFiles += "|$extraTests" }
+$ReviewRepair = [regex]::Match($block, 'Review repair:\s*`([^`]+)`').Groups[1].Value
 # `opus 5.5` and `opus-5.5` both read as `opus-5.5`, the bench's label; effort is
 # optional and defaults to high. A trailing `fast` (Codex's /fast, the priority tier)
 # logs as `<model>-fast`: another row in the scoreboard, and `?` cost until priced.
@@ -257,7 +258,7 @@ function Ticket($file) {
   $verdict = if ($vm.Count) { $vm[$vm.Count - 1].Groups[1].Value }
   [pscustomobject]@{ Id = $id; File = $rel; Branch = $branch; Stage = $stage; BlockedBy = $blocked; LastComment = $last
                      Review = $(if (Field $text 'Review') { Field $text 'Review' } else { 'agent' }); Verdict = $verdict
-                     Difficulty = Field $text 'Difficulty'; Reopens = Reopens $text; Text = $text
+                     Difficulty = Field $text 'Difficulty'; Reopens = Reopens $text; Repairs = Repairs $text; Text = $text
                      GateEvidence = GateEvidenceField $text; HandoffError = $handoffError }
 }
 # A rebased PR leaves its pre-rebase branch unmerged by ancestry. It is spent when the
@@ -274,6 +275,21 @@ function Test-SpentBranch($branch, $rel) {
 }
 # Every reopen leaves a `Verdict: Reopen ...` line in the ticket (ticket-flow, Reopening).
 function Reopens($text) { ([regex]::Matches($text, '(?m)^Verdict:\s*Reopen')).Count }
+function Repairs($text) { ([regex]::Matches($text, '(?m)^Verdict:\s*Repair\b')).Count }
+function LastVerdict($text) {
+  $m = [regex]::Matches($text, '(?m)^Verdict:\s*(.+?)\s*$')
+  if ($m.Count) { $m[$m.Count - 1].Groups[1].Value }
+}
+# Recognized terminal/handoff outcomes of a review stage, decided before timeout/api-error fallbacks.
+function ReviewOutcome($t, $before) {
+  if ($t.Stage -eq 'done') { return 'merged' }
+  if ($t.Stage -eq 'to-merge') { return 'waiting for you' }
+  if ($t.Stage -eq 'to-implement') { return 'reopened' }
+  if ($t.Stage -eq 'to-review' -and $ReviewRepair -and $t.Verdict -match '^Repair\b' -and $t.Repairs -eq 1 -and (Repairs $before) -eq 0) {
+    return 'repaired'
+  }
+  $null
+}
 # Stage 1 marks the tickets it expects to be hard; two reopens show the ones it missed.
 # Measured 2026-09-29: CONT-005 took five passes on gpt-6-luna, then two on sonnet-5.5.
 # No `hard` in the lineup: every ticket runs on stage 2's model.
@@ -385,7 +401,8 @@ function RunStage($t, $model, $effort, $minutes, $label) {
         $handoff = Ticket (Join-Path $Repo $t.File)
         if ($handoff.HandoffError) { throw $handoff.HandoffError }
         Assert-ProxyReceipts $t.Id $t.Text $handoff.Text
-        if ($label -eq 'implement' -and $handoff.Stage -eq 'to-review') { Assert-TestFirst $handoff $from }
+        Assert-RepairPlanClosed $handoff
+        if ($handoff.Stage -eq 'to-review') { Assert-TestFirst $handoff $from $label }
         # A stage 2 triage that closes a follow-up as wontfix built nothing to gate (ticket-flow stage2.md).
         if ($handoff.Stage -in 'to-review', 'done', 'to-merge' -and (Field $handoff.Text 'Status') -ne 'wontfix') {
           $ref = if ($handoff.Stage -eq 'done') { $Loop } else { $handoff.Branch }
@@ -400,16 +417,37 @@ function RunStage($t, $model, $effort, $minutes, $label) {
   return $run.Result
 }
 
+# An unclosed `Repair plan:` (no subsequent `Verdict: Repair` or `Verdict: Reopen`) cannot be
+# approved by the same session or a resumed retry without an independent review.
+function Assert-RepairPlanClosed($t) {
+  if ($t.Stage -notin 'done', 'to-merge') { return }
+  $plans = [regex]::Matches($t.Text, '(?m)^Repair plan:')
+  if (-not $plans.Count) { return }
+  $tail = $t.Text.Substring($plans[$plans.Count - 1].Index)
+  if ($tail -notmatch '(?m)^Verdict:\s*(?:Repair|Reopen)\b') {
+    throw "$($t.Id): unclosed Repair plan cannot be approved without an independent review."
+  }
+}
+
 # Test-first, checked by a script rather than by the reviewer reading `diff --stat`: each
 # commit the stage made is test-only or production-only. The tracker is metadata, allowed in either.
-function Assert-TestFirst($t, $from) {
+# In review, non-test production edits must also stay within the repo's `Review repair:` path regex.
+function Assert-TestFirst($t, $from, $label = 'implement') {
+  if ($label -eq 'review' -and -not $ReviewRepair) {
+    throw "review handoff to to-review requires a ``Review repair:`` binding."
+  }
   $range = @($t.Branch, "^$Loop") + @(if ($from) { "^$from" })
-  $mixed = foreach ($c in @(GitOk rev-list --no-merges @range)) {
+  $mixed = @(); $outside = @()
+  foreach ($c in @(GitOk rev-list --no-merges @range)) {
     $files = @(GitOk -c core.quotepath=false diff-tree --no-commit-id --name-only -r $c | Where-Object { $_ -notlike "$Tracker/*" })
     $tests = @($files | Where-Object { $_ -match $TestFiles }); $prod = @($files | Where-Object { $_ -notmatch $TestFiles })
-    if ($tests -and $prod) { '{0} mixes {1} with {2}' -f $c.Substring(0, 8), $tests[0], $prod[0] }
+    if ($tests -and $prod) { $mixed += ('{0} mixes {1} with {2}' -f $c.Substring(0, 8), $tests[0], $prod[0]) }
+    if ($label -eq 'review') {
+      foreach ($f in $prod) { if ($f -notmatch $ReviewRepair) { $outside += $f } }
+    }
   }
   if ($mixed) { throw "test and production in one commit: $($mixed -join '; '). Split it; a test fixture kept beside production goes in the binding's ``Test files:``." }
+  if ($outside) { throw "review repair touched path outside Review repair binding ($ReviewRepair): $($outside -join ', ')." }
 }
 
 # A runtime/logging failure parks only this ticket; its evidence survives reset.
@@ -922,8 +960,8 @@ function ShowSummary {
     $v = @($rows | Where-Object { $_[3] -eq $stage } | ForEach-Object { [int]($_[8] -replace '\D', '') })
     if ($v.Count) { '{0}m' -f (Median $v) } else { 'n/a' } }
   $n = { param($pat) @($rows | Where-Object { $_[6] -match $pat }).Count }
-  Write-Host ("`n{0} stages | {1} merged | {2} reopened | {3} retries | implement {4} ({5}) | review {6} ({7}) | {8} over {9} priced stages" -f `
-    $rows.Count, (& $n '^merged$'), (& $n '^reopened$'), (& $n '^failed'), (& $med 'implement'), $Model2, (& $med 'review'), $Model3,
+  Write-Host ("`n{0} stages | {1} merged | {2} reopened | {3} repaired | {4} retries | implement {5} ({6}) | review {7} ({8}) | {9} over {10} priced stages" -f `
+    $rows.Count, (& $n '^merged$'), (& $n '^reopened$'), (& $n '^repaired$'), (& $n '^failed'), (& $med 'implement'), $Model2, (& $med 'review'), $Model3,
     (Inv '${0:0.000}' ([double]($priced | Measure-Object -Sum).Sum)), $priced.Count)
 }
 
@@ -1038,6 +1076,19 @@ Progress: chapter 1 of 3", 'to-implement', '1/3'),
   if ($got -ne 'strong strong easy') { throw "Implementer: $got" }
   $ModelHard = $null
   if ((Implementer $tix[0])[0] -ne 'easy') { throw 'Implementer: no hard model must fall back to stage 2' }
+  # Review repair: single Repair per ticket, requires Review repair binding, unclosed Repair plan blocks approval.
+  if ((Repairs "Verdict: Repair - c7`nVerdict: Reopen - c5`n") -ne 1) { throw 'Repairs: count' }
+  $savedRR = $ReviewRepair; $ReviewRepair = '^conteudo/'
+  $rt1 = [pscustomobject]@{ Stage = 'to-review'; Verdict = 'Repair - c7'; Repairs = 1 }
+  if ((ReviewOutcome $rt1 'Verdict: Reopen - c1') -ne 'repaired') { throw 'ReviewOutcome: first repair' }
+  if ($null -ne (ReviewOutcome $rt1 'Verdict: Repair - c1')) { throw 'ReviewOutcome: second repair must not pass' }
+  $ReviewRepair = ''
+  if ($null -ne (ReviewOutcome $rt1 'no verdict')) { throw 'ReviewOutcome: repair without binding must not pass' }
+  $ReviewRepair = $savedRR
+  $unclosed = $false
+  try { Assert-RepairPlanClosed ([pscustomobject]@{ Id = 'T-1'; Stage = 'done'; Text = "Repair plan:`n- c7`nVerdict: Approve`n" }) } catch { $unclosed = $true }
+  if (-not $unclosed) { throw 'Assert-RepairPlanClosed: unclosed plan was approved' }
+  Assert-RepairPlanClosed ([pscustomobject]@{ Id = 'T-1'; Stage = 'done'; Text = "Repair plan:`n- c7`nVerdict: Repair - c7`nVerdict: Approve`n" })
   foreach ($case in @(@('opus-5.5', 'claude-opus-5-5'), @('haiku-4.5', 'claude-haiku-4-5'), @('gpt-6-luna', 'gpt-6-luna'), @('claude-sonnet-5', 'claude-sonnet-5'))) {
     if ((CliModel $case[0]) -ne $case[1]) { throw "CliModel: $($case[0]) gave $(CliModel $case[0])" }
   }
@@ -1226,21 +1277,23 @@ while (-not (StopAsked) -and ($t = NextTicket)) {
   Reset-Tree $t
   GitOk pull -q --ff-only
   $t = Ticket (Join-Path $Repo $t.File)
-  $names = @{ 'done' = 'merged'; 'to-merge' = 'waiting for you'; 'to-implement' = 'reopened' }
-  if (-not $names[$t.Stage] -and $res -eq 'timeout') { Stage-TimedOut $t 'review' "$Model3 $Effort3" $attempt $started $ReviewMinutes; continue }
-  if (-not $names[$t.Stage] -and (Verdict $script:LastLog) -eq 'api-error') {
+  $recognized = ReviewOutcome $t $before
+  if (-not $recognized -and $res -eq 'timeout') { Stage-TimedOut $t 'review' "$Model3 $Effort3" $attempt $started $ReviewMinutes; continue }
+  if (-not $recognized -and (Verdict $script:LastLog) -eq 'api-error') {
     # Left at `reviewing`, the branch is undispatchable (CONT-146 and CONT-148, 2026-11-02).
     Resume-Branch $t 'API error'
-    LogStage $t 'review' "$Model3 $Effort3"$attempt 'api error, not counted' $started; ApiDown (LogTail $script:LastLog); continue
+    LogStage $t 'review' "$Model3 $Effort3" $attempt 'api error, not counted' $started; ApiDown (LogTail $script:LastLog); continue
   }
-  $outcome = if ($names[$t.Stage]) { $names[$t.Stage] } else { "review ended at $($t.Stage) ($res)" }
-  LogStage $t 'review' "$Model3 $Effort3"$attempt $outcome $started
-  if ($outcome -eq 'reopened' -and $t.Reopens -eq 2) {
-    Note $t 'Second reopen: foreman diagnosis required before retrying. Classify new defect, earlier review miss, contract gap, or review-induced churn; record cause and next action, then return to-implement only when ready.' 'blocked'
+  $outcome = if ($recognized) { $recognized } else { "review ended at $($t.Stage) ($res)" }
+  LogStage $t 'review' "$Model3 $Effort3" $attempt $outcome $started
+  $prevVerdict = LastVerdict $before
+  if ($outcome -eq 'reopened' -and ($t.Reopens -eq 2 -or $prevVerdict -match '^Repair\b')) {
+    $whyPark = if ($prevVerdict -match '^Repair\b') { 'Reopen after stage 3 repair' } else { 'Second reopen' }
+    Note $t "${whyPark}: foreman diagnosis required before retrying. Classify new defect, earlier review miss, contract gap, or review-induced churn; record cause and next action, then return to-implement only when ready." 'blocked'
   }
   # A review that stopped short of a verdict (`to-review`, `reviewing`) would be
   # picked again forever or never again: park it for a human.
-  if (-not $names[$t.Stage]) { Note $t "Review ended at $($t.Stage) ($res); branch $($t.Branch) holds the review; left for a human" 'blocked' }
+  if (-not $recognized) { Note $t "Review ended at $($t.Stage) ($res); branch $($t.Branch) holds the review; left for a human" 'blocked' }
 }
 if (-not $DryRun -and -not $script:Stopped) { Say 'Nothing runnable. Done.' }
 } catch { $script:DashCrash = $_.Exception.Message; throw

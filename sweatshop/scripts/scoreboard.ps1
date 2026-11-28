@@ -67,19 +67,20 @@ function Score($rows, $findings) {
       elseif ($r.Outcome -like 'failed*') { $i.Failed++ }
       elseif ($r.Outcome -like 'asked*') { $i.Asked++ }
       if ($null -ne $r.Cost) { $i.Cost += $r.Cost; $i.Priced++ }
-    } elseif ($r.Stage -eq 'review' -and $r.Outcome -in 'merged', 'reopened', 'waiting for you') {
+    } elseif ($r.Stage -eq 'review' -and $r.Outcome -in 'merged', 'reopened', 'repaired', 'waiting for you') {
       $by = if ($waiting[$r.Key]) { $waiting[$r.Key] } else { '?' }   # ?: sent to review before this log began
       $k = "$by|$($r.Model)"
-      if (-not $pair.Contains($k)) { $pair[$k] = [pscustomobject]@{ Impl = $by; Rev = $r.Model; Reviews = 0; Reopened = 0; S2 = 0; Unclassified = 0; Fixed = 0 } }
+      if (-not $pair.Contains($k)) { $pair[$k] = [pscustomobject]@{ Impl = $by; Rev = $r.Model; Reviews = 0; Reopened = 0; Repaired = 0; S2 = 0; Unclassified = 0; Fixed = 0 } }
       $pair[$k].Reviews++
       if ($r.Outcome -eq 'merged' -and $s2["$($r.Key)#0"]) { $pair[$k].Fixed++ }
-      if ($r.Outcome -eq 'reopened') {
-        $pair[$k].Reopened++
+      if ($r.Outcome -in 'reopened', 'repaired') {
+        if ($r.Outcome -eq 'repaired') { $pair[$k].Repaired++ } else { $pair[$k].Reopened++ }
         $round[$r.Key] = 1 + $round[$r.Key]
         $n = "$($r.Key)#$($round[$r.Key])"
         if ($s2[$n]) { $pair[$k].S2++ } elseif (-not $seen[$n]) { $pair[$k].Unclassified++ }
       }
-      $waiting.Remove($r.Key)
+      if ($r.Outcome -eq 'repaired') { $waiting[$r.Key] = "$($r.Model) (repair)" }
+      else { $waiting.Remove($r.Key) }
     }
   }
   $impl, $pair
@@ -98,12 +99,12 @@ function Render($impl, $pair, $findings) {
     '| {0} | {1} | {2} | {3} | {4} | {5} | {6} |' -f $m, $i.Runs, $i.ToReview, $i.Failed, $i.Asked, $med, $cost
   }
   ''
-  # Unclassified reopens may be S2 too, so the S2 rate is a floor while any remain.
-  '| Implementer | Reviewer | Reviews | Reopened | Reopen rate | Reopened for S2 | S2 rate | Unclassified | Fixed in review for S2 |'
-  '|---|---|---|---|---|---|---|---|---|'
+  # Unclassified reopens/repairs may be S2 too, so the S2 rate is a floor while any remain.
+  '| Implementer | Reviewer | Reviews | Reopened | Repaired | Reopen rate | Reopened for S2 | S2 rate | Unclassified | Fixed in review for S2 |'
+  '|---|---|---|---|---|---|---|---|---|---|'
   foreach ($p in $pair.Values) {
     $floor = if ($p.Unclassified) { '>=' } else { '' }
-    '| {0} | {1} | {2} | {3} | {4}% | {5} | {6}{7}% | {8} | {9} |' -f $p.Impl, $p.Rev, $p.Reviews, $p.Reopened,
+    '| {0} | {1} | {2} | {3} | {4} | {5}% | {6} | {7}{8}% | {9} | {10} |' -f $p.Impl, $p.Rev, $p.Reviews, $p.Reopened, $p.Repaired,
       [int](100 * $p.Reopened / $p.Reviews), $p.S2, $floor, [int](100 * $p.S2 / $p.Reviews), $p.Unclassified, $p.Fixed
   }
   if (-not $findings) { return }
@@ -201,6 +202,9 @@ if ($SelfCheck) {
     "| 2026-09-27 11:18 | T-4 | review | r high | 1 | reopened | $s | 5m | ? | ? |",
     "| 2026-09-27 11:19 | T-4 | implement | a high | 1 | to-review | $s | 20m | ? | ? |",
     "| 2026-09-27 11:19 | T-4 | review | r high | 1 | merged | $s | 5m | ? | ? |",
+    "| 2026-09-27 11:25 | T-5 | implement | a high | 1 | to-review | $s | 12m | ? | ? |",
+    "| 2026-09-27 11:30 | T-5 | review | r high | 1 | repaired | $s | 6m | ? | ? |",
+    "| 2026-09-27 11:35 | T-5 | review | r high | 1 | merged | $s | 4m | ? | ? |",
     '| 2026-09-27 11:20 | T-3 | review | r high | 1 | reopened | x | 5m |')   # old shape, no Tokens/Cost; sent to review before the log
   # Round 1 of T-4 is noise and round 2 is S2: a join that ignored the round would count one S2, not two.
   $att = Join-Path ([IO.Path]::GetTempPath()) "attribution-$PID.md"
@@ -210,15 +214,16 @@ if ($SelfCheck) {
     '| 2026-09-27 | T-1 | 1 | a high | r high | S1 | x | x |',
     '| 2026-09-27 | T-4 | 1 | a high | r high | S3-ruido | x | x |',
     '| 2026-09-27 | T-4 | 2 | a high | r high | S2-explicito/teste ? | x | x |',
+    '| 2026-09-27 | T-5 | 1 | a high | r high | S2-explicito/codigo | x | x |',
     '| 2026-09-27 | T-2 | 0 | b max | r high | S2-explicito/teste | x | x |')   # fixed by the merging review
   $found = @(Findings $att 'repo')
   $impl, $pair = Score @(Rows $tmp 'repo') $found
   Remove-Item $tmp, $att
-  $got = ($pair.Values | ForEach-Object { '{0}>{1} {2}/{3} s2 {4} u{5} f{6}' -f $_.Impl, $_.Rev, $_.Reopened, $_.Reviews, $_.S2, $_.Unclassified, $_.Fixed }) -join ', '
-  if ($got -ne 'a high>r high 3/5 s2 2 u0 f0, b max>r high 0/1 s2 0 u0 f1, ?>r high 1/1 s2 0 u1 f0') { throw "Score pairs: $got" }
+  $got = ($pair.Values | ForEach-Object { '{0}>{1} {2}/{3} rp{4} s2 {5} u{6} f{7}' -f $_.Impl, $_.Rev, $_.Reopened, $_.Reviews, $_.Repaired, $_.S2, $_.Unclassified, $_.Fixed }) -join ', '
+  if ($got -ne 'a high>r high 3/6 rp1 s2 3 u0 f0, b max>r high 0/1 rp0 s2 0 u0 f1, r high (repair)>r high 0/1 rp0 s2 0 u0 f0, ?>r high 1/1 rp0 s2 0 u1 f0') { throw "Score pairs: $got" }
   if ((ModelName 'claude-opus-5-5 high') -ne 'opus-5.5 high' -or (ModelName 'claude-sonnet-5') -ne 'sonnet-5') { throw 'ModelName: a claude- id must read as its short name' }
   $table = (Render $impl $pair $found) | Where-Object { $_ -like '| a high -> *' }
-  if ($table -ne '| a high -> r high | 3 | 0 | 1 | 1 | 1 | 1 |') { throw "Findings table: $table" }
+  if ($table -ne '| a high -> r high | 4 | 1 | 1 | 1 | 1 | 1 |') { throw "Findings table: $table" }
   $b = $impl['b max']
   if ("$($b.Runs) $($b.Failed) $($b.ToReview)" -ne '2 1 1') { throw "Score b: runs/failed/to-review $($b.Runs) $($b.Failed) $($b.ToReview)" }
   if ((Median $impl['a high'].Min) -ne 20 -or $impl['a high'].Priced -ne 1) { throw 'Score a: median or priced' }

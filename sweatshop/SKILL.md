@@ -34,8 +34,12 @@ bare ids into a fresh CLI session, one stage at a time, then reads `Stage:` back
    before the first stage. Stage 2 runs on the lineup's `hard` model instead of its
    `stage 2` one when the ticket says `Difficulty: hard` or carries two
    `Verdict: Reopen` lines (the run log's `Model` column shows which ran). After the
-   second reopen, park that ticket for the foreman's cause diagnosis before another
-   attempt; other runnable tickets continue. The reviewer never changes. A grown
+   second reopen — or a reopen that follows a `Verdict: Repair` — park that ticket
+   for the foreman's cause diagnosis before another attempt; other runnable tickets
+   continue. When the repo sets `Review repair: <path regex>`, a stage 3 that
+   applies a bounded, gated repair (`Verdict: Repair`, at most once per ticket)
+   hands back `Stage: to-review`, logs `repaired`, and goes to a fresh stage 3.
+   The reviewer never changes. A grown
    `Progresso: <k> de <M>` (`ticket-flow`, partial handoff) logs `progress k/M` and
    spends no attempt.
 5. **Stops and reports.** Prints the open tree, then pushes the session and

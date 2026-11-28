@@ -31,7 +31,7 @@ defined here and in `ticket-shape.md` — nowhere else.
 |---|---|---|---|
 | 1 | `grill-proxy` → `to-spec` → `to-tickets` | `spec.md` + one ticket file per ticket, `Stage: to-implement` | the human does not approve the seams or the slicing |
 | 2 | `tdd` | branch named for the id, `Stage: implementing`; alternating **test-only commits, red for the right reason**, and production-only commits; gate evidence; `Stage: to-review` | the ticket needs more than one seam (back to stage 1), or a committed test proves the *contract* wrong — a criterion that cannot hold, a seam that does not exist. Each stop goes to the proxy first ("Asking the proxy"). A test wrong only in its harness, or one asserting behaviour a criterion replaces, is not a stop (`stage2.md`) |
-| 3 | `code-review` (Standards + Spec axes) | small fixes; then either merge, or a PR that waits | a finding is large — reopen the ticket, back to stage 2 |
+| 3 | `code-review` (Standards + Spec axes) | small fixes; optional localized `Repair` handed to a fresh stage 3 when `Review repair:` allows it; then either merge, or a PR that waits | a finding is outside Repair scope — reopen the ticket, back to stage 2 |
 
 Stage 1 also registers new ids in the repo's plan document, if it has one, at the
 position of the original. That is the only edit anyone makes to the plan.
@@ -74,8 +74,8 @@ dispatches on; a stage that moved in a dirty working tree is a stage that can li
 | Transition | Who | In which commit |
 |---|---|---|
 | → `implementing` | stage 2 | the test-only commit, its first |
-| → `to-review` | stage 2 | metadata handoff after the tested code commit, with valid green gate evidence |
-| → `reviewing` | stage 3 | only if it commits a fix of its own |
+| → `to-review` | stage 2 or stage 3 | metadata handoff after tested code (stage 2, or stage 3 finishing a `Verdict: Repair`), with valid green gate evidence |
+| → `reviewing` | stage 3 | when committing a fix of its own or a `Repair plan:` commit |
 | → `done` | stage 3 | the same commit as the ledger line |
 | → `done` | stage 2 | the triage commit of a `wontfix` (`stage2.md`), on the loop's base |
 | → `to-merge` | stage 3 | the commit the PR is opened from (no-session flow only) |
@@ -199,7 +199,8 @@ The `sweatshop` driver feeds bare ids to fresh sessions, one at a time, and read
 
 - **One stage per session.** Stage 2 stops the moment `to-review` is committed;
   judging the work is stage 3's. Stage 3 stops at `done`, `to-merge`,
-  `to-implement` or `blocked`, nothing else.
+  `to-implement`, `to-review` (only when handing off `Verdict: Repair`), or
+  `blocked`, nothing else.
 - **Stage 2 ends only at a handoff.** Its turn ends at `to-review`, at a
   `blocked` the proxy escalated, or, in a ticket split into parts, at a gated
   `Progresso:` part. A red test committed, part of the production written or
@@ -210,7 +211,9 @@ The `sweatshop` driver feeds bare ids to fresh sessions, one at a time, and read
   `## Comments`, and before retrying a stopped stage puts the branch's
   `implementing` back to `to-implement` (`reviewing` to `to-review`) with a
   `Driver retry: <why>` note. A session that finds either continues from the
-  branch's commits; read what the last attempt proved before redoing it.
+  branch's commits; read what the last attempt proved before redoing it. A
+  stage 3 resuming an unclosed `Repair plan:` must finish in `Verdict: Repair`
+  (`Stage: to-review`) or convert to `Verdict: Reopen`, never `Approve`.
 - **A ticket split into parts hands off one part per stage 2.** Only when the
   ticket says so (a repo rule such as one chapter per stage for a review that
   repairs several chapters): each stage does one part, gates it, commits it with

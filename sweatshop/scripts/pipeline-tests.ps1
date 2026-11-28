@@ -556,5 +556,112 @@ Check 'a review the API cut mid-edit resumes at to-review, edits saved' {
     Assert ((NextTicket).Stage -eq 'to-review') "Retry reads $((NextTicket).Stage)"
   } finally { Pop-Location }
 }
+Check 'stage 3 repair with separated commits and fresh gate passes; second repair is rejected' {
+  Fixture repairpass; Push-Location $Repo
+  try {
+    $t = @(StoppedStage repairpass to-review)[-1]
+    $before = $t.Text
+    $script:Cli = @{ Codex = 'fake' }; $script:Gate = 'ok'; $script:ReviewRepair = '^conteudo/'
+    $gateLog = Join-Path $root 'repairpass-gate.log'; $receipt = Join-Path $root 'repairpass-gate.json'
+    function Invoke-StageProcess($exe, $cliArgs, $dir, $log) {
+      GitOk checkout -q T-1-work
+      WriteTicket T-1 reviewing none "Repair plan:`n- c7: fix oracle"
+      GitOk commit -qam 'docs: record repair plan'
+      [IO.File]::WriteAllText("$Repo/oracle.test.ts", 'red'); GitOk add oracle.test.ts; GitOk commit -qm 'test: red probe'
+      New-Item -ItemType Directory "$Repo/conteudo" -Force | Out-Null
+      [IO.File]::WriteAllText("$Repo/conteudo/casa.yaml", 'ok'); GitOk add conteudo/casa.yaml; GitOk commit -qm 'fix: update casa'
+      [IO.File]::WriteAllText($gateLog, "all green`nExitCode: 0`n")
+      Save-GateEvidence $Repo 'ok' 0 $gateLog $receipt
+      WriteTicket T-1 to-review none "Repair plan:`n- c7: fix oracle`nVerdict: Repair - c7`nGate evidence: $receipt"
+      GitOk commit -qam 'docs: hand off repair to fresh review'
+      [IO.File]::WriteAllText($log, '{}'); [IO.File]::WriteAllText("$log.err", '')
+      [pscustomobject]@{ Result = 'exit 0'; ExitCode = 0; InfrastructureError = $null; ShutdownSeconds = 0 }
+    }
+    $null = RunStage $t 'gpt-6-luna' 'high' 240 'review'
+    Assert (-not $script:LastInfrastructureError) "Valid repair parked: $script:LastInfrastructureError"
+    $after = Ticket "$Repo/.scratch/feature/issues/T-1.md"
+    Assert ((ReviewOutcome $after $before) -eq 'repaired') "Expected repaired, got $(ReviewOutcome $after $before)"
+    Assert ($null -eq (ReviewOutcome $after $after.Text)) 'Second repair on same ticket was allowed'
+  } finally { $script:ReviewRepair = ''; Pop-Location }
+}
+Check 'stage 3 repair rejects mixed commits, out-of-scope paths, and stale gate evidence' {
+  Fixture repairbad; Push-Location $Repo
+  try {
+    $t = @(StoppedStage repairbad to-review)[-1]
+    $script:Cli = @{ Codex = 'fake' }; $script:Gate = 'ok'; $script:ReviewRepair = '^conteudo/'
+    $gateLog = Join-Path $root 'repairbad-gate.log'; $receipt = Join-Path $root 'repairbad-gate.json'
+    # Case 1: mixed test + prod commit
+    function Invoke-StageProcess($exe, $cliArgs, $dir, $log) {
+      GitOk checkout -q T-1-work
+      New-Item -ItemType Directory "$Repo/conteudo" -Force | Out-Null
+      [IO.File]::WriteAllText("$Repo/oracle.test.ts", 'red'); [IO.File]::WriteAllText("$Repo/conteudo/casa.yaml", 'ok')
+      GitOk add .; GitOk commit -qm 'mixed'
+      [IO.File]::WriteAllText($gateLog, "ExitCode: 0`n"); Save-GateEvidence $Repo 'ok' 0 $gateLog $receipt
+      WriteTicket T-1 to-review none "Repair plan:`n- c7`nVerdict: Repair - c7`nGate evidence: $receipt"
+      GitOk commit -qam 'handoff'
+      [IO.File]::WriteAllText($log, '{}'); [IO.File]::WriteAllText("$log.err", '')
+      [pscustomobject]@{ Result = 'exit 0'; ExitCode = 0; InfrastructureError = $null; ShutdownSeconds = 0 }
+    }
+    $null = RunStage $t 'gpt-6-luna' 'high' 240 'review'
+    Assert ($script:LastInfrastructureError -match 'test and production in one commit') "Mixed commit not caught: $script:LastInfrastructureError"
+    # Case 2: production path outside Review repair binding
+    GitOk checkout -q $Loop; $t2 = Ticket "$Repo/.scratch/feature/issues/T-1.md"
+    function Invoke-StageProcess($exe, $cliArgs, $dir, $log) {
+      GitOk checkout -q T-1-work
+      [IO.File]::WriteAllText("$Repo/motor.ts", 'bad'); GitOk add motor.ts; GitOk commit -qm 'fix: outside scope'
+      [IO.File]::WriteAllText($gateLog, "ExitCode: 0`n"); Save-GateEvidence $Repo 'ok' 0 $gateLog $receipt
+      WriteTicket T-1 to-review none "Repair plan:`n- c7 case 2`nVerdict: Repair - c7`nGate evidence: $receipt"
+      GitOk commit -qam 'handoff'
+      [IO.File]::WriteAllText($log, '{}'); [IO.File]::WriteAllText("$log.err", '')
+      [pscustomobject]@{ Result = 'exit 0'; ExitCode = 0; InfrastructureError = $null; ShutdownSeconds = 0 }
+    }
+    $null = RunStage $t2 'gpt-6-luna' 'high' 240 'review'
+    Assert ($script:LastInfrastructureError -match 'outside Review repair binding') "Out-of-scope path not caught: $script:LastInfrastructureError"
+    # Case 3: stale gate receipt after code edit
+    GitOk checkout -q $Loop; $t3 = Ticket "$Repo/.scratch/feature/issues/T-1.md"
+    function Invoke-StageProcess($exe, $cliArgs, $dir, $log) {
+      GitOk checkout -q T-1-work
+      [IO.File]::WriteAllText("$Repo/conteudo/casa.yaml", 'v2'); GitOk add conteudo/casa.yaml; GitOk commit -qm 'fix: after gate'
+      WriteTicket T-1 to-review none "Repair plan:`n- c7 case 3`nVerdict: Repair - c7`nGate evidence: $receipt"
+      GitOk commit -qam 'handoff stale'
+      [IO.File]::WriteAllText($log, '{}'); [IO.File]::WriteAllText("$log.err", '')
+      [pscustomobject]@{ Result = 'exit 0'; ExitCode = 0; InfrastructureError = $null; ShutdownSeconds = 0 }
+    }
+    $null = RunStage $t3 'gpt-6-luna' 'high' 240 'review'
+    Assert ($script:LastInfrastructureError -match 'code changed after gate') "Stale receipt not caught: $script:LastInfrastructureError"
+  } finally { $script:ReviewRepair = ''; Pop-Location }
+}
+Check 'interrupted repair resumes at to-review and cannot self-approve without closing Repair plan' {
+  Fixture repairresume; Push-Location $Repo
+  try {
+    $t = @(StoppedStage repairresume to-review)[-1]
+    $script:Cli = @{ Codex = 'fake' }; $script:Gate = 'ok'; $script:ReviewRepair = '^conteudo/'
+    $gateLog = Join-Path $root 'repairresume-gate.log'; $receipt = Join-Path $root 'repairresume-gate.json'
+    # R1 commits Repair plan + reviewing, then drops on API error.
+    function Invoke-StageProcess($exe, $cliArgs, $dir, $log) {
+      GitOk checkout -q T-1-work
+      WriteTicket T-1 reviewing none "Repair plan:`n- c7: fix"
+      GitOk commit -qam 'docs: repair plan'
+      [IO.File]::WriteAllText($log, 'API Error: 529'); [IO.File]::WriteAllText("$log.err", '')
+      [pscustomobject]@{ Result = 'exit 1'; ExitCode = 1; InfrastructureError = $null; ShutdownSeconds = 0 }
+    }
+    $null = RunStage $t 'gpt-6-luna' 'high' 240 'review'
+    Resume-Branch (Ticket "$Repo/.scratch/feature/issues/T-1.md") 'API error'
+    $resumed = NextTicket
+    Assert ($resumed.Stage -eq 'to-review') "Interrupted repair did not resume at to-review ($($resumed.Stage))"
+    # Next session tries to self-approve (`done`) without a Verdict: Repair/Reopen after Repair plan:.
+    function Invoke-StageProcess($exe, $cliArgs, $dir, $log) {
+      GitOk checkout -q T-1-work
+      [IO.File]::WriteAllText($gateLog, "ExitCode: 0`n"); Save-GateEvidence $Repo 'ok' 0 $gateLog $receipt
+      GitOk checkout -q $Loop; GitOk merge -q --no-ff T-1-work -m merge
+      WriteTicket T-1 done none "Repair plan:`n- c7: fix`nVerdict: Approve`nGate evidence: $receipt"
+      GitOk commit -qam 'close invalid'
+      [IO.File]::WriteAllText($log, '{}'); [IO.File]::WriteAllText("$log.err", '')
+      [pscustomobject]@{ Result = 'exit 0'; ExitCode = 0; InfrastructureError = $null; ShutdownSeconds = 0 }
+    }
+    $null = RunStage $resumed 'gpt-6-luna' 'high' 240 'review'
+    Assert ($script:LastInfrastructureError -match 'unclosed Repair plan') "Self-approval on unclosed Repair plan passed: $script:LastInfrastructureError"
+  } finally { $script:ReviewRepair = ''; Pop-Location }
+}
 Write-Host "$checks checks; $($failures.Count) failures. Fixtures: $root"
 if ($failures) { throw ($failures -join "`n") }

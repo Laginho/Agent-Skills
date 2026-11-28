@@ -15,7 +15,12 @@ record the affected callers, failure paths and cross-feature interactions examin
 and any not examined; the numbered criterion verdicts remain the acceptance record.
 List every finding in that verdict. A re-review checks the ❌ items and the diff since the last
 review; a new finding in code the previous pass already read is named as that
-pass's miss.
+pass's miss. When re-reviewing after `Verdict: Repair`, check every ❌ in
+`Repair plan:` and the diff `plan..HEAD` against the ticket's numbered criteria
+(not the prior reviewer's wording); any diff outside `Repair plan:` is a finding
+against the repair, and read each commit's `git diff --stat` (an interrupted
+repair's earlier commits sit behind the last stage start). A post-repair review
+may `Approve`, `Needs your call`, or `Reopen`, never `Repair`.
 
 **Every confirmed unresolved finding has an open destination or an explicitly
 accepted deferral.** On an open ticket it goes under `## Comments`; on a closed
@@ -24,13 +29,39 @@ integration/release impact. A comment on a closed ticket alone is not scheduled
 work. Link the original ticket for history. Only stage 1 moves a comment into the body, and
 when it does it adds the file to Primary files and a numbered criterion.
 
-**Small fix, or back to stage 2.** Comments and tiny obvious
-corrections inside Primary files may be fixed in review. Meaningful production
-behavior authored during review, including test-exempt tickets, gets a fresh
-independent review of the added diff before approval. Prefer reopening to stage 2
-for behavioral repairs needing new tests or source outside Primary files; if a
-reviewer already wrote such a repair, preserve it and hand it to another reviewer.
-Record author, independent reviewer, examined diff and verdict in Resolution.
+**Small fix, Repair, or back to stage 2.**
+- *Small fix (merges without a second review):* comments, renames touching no
+  tests, stale docs/ADRs, `## Comments` order, and notation tweaks with no
+  numbered criterion at stake. Any fix that flips a numbered criterion from ❌
+  to ✅ (a finding that would otherwise earn `Reopen`) is never a small fix: it
+  is a `Repair` or a `Reopen`.
+- *Repair (stage 3 fixes and hands to a fresh stage 3):* allowed only when **all**
+  of these hold (otherwise `Reopen`):
+  1. Repo bindings carry `Review repair: <path regex>` and the ticket has no prior
+     `Verdict: Repair` (at most one Repair per ticket).
+  2. Every ❌ cites a numbered criterion and has a one-line planned fix written
+     before editing — no proxy question, no contract change, no open-ended
+     re-authoring.
+  3. Changes stay inside Primary files, outside Risk paths, and every file outside
+     the tracker and test files matches `Review repair:`.
+  4. All ❌ or none, within at most two criteria or one mechanical defect class,
+     with ~100 changed lines outside tracker/inventory as a sanity ceiling.
+  Commit protocol on the ticket branch, **without rebasing**:
+  1. Ticket-only commit: `Stage: reviewing` and a `Repair plan:` block listing
+     each ❌ (criterion + planned fix), with no `Verdict:` line yet.
+  2. Alternating test-only (red or mutation proof) and production-only commits.
+  3. Run `gate-evidence.ps1` once in the foreground.
+  4. Ticket-only handoff commit: `Verdict: Repair — <what fell>`,
+     `reparado em <sha>` per finding, `Gate evidence:` on its own line, and
+     `Stage: to-review`.
+  If the ceiling breaks or the gate stays red, convert the same block to
+  `Verdict: Reopen` (`Stage: to-implement`), preserving and describing the
+  commits. **Whoever authored or resumed a Repair never approves it** — finish
+  as `Verdict: Repair` (`Stage: to-review`) or convert to `Verdict: Reopen`.
+- *Reopen:* everything else returns to stage 2. Meaningful production behavior
+  authored during review without the `Review repair:` path still needs a fresh
+  independent review of the added diff before approval; record author,
+  independent reviewer, examined diff and verdict in Resolution.
 
 **Documentation the change made stale is a small fix wherever it lives.** A
 comment, an ADR or a design note that now describes the old mechanism changes no
@@ -49,7 +80,9 @@ decision, files, red-green proof, gate output — and adding the ledger line, in
 same commit as `Stage: done`.
 
 The review's **verdict** is one line, and it is the first line of the Resolution
-block: `Verdict: Approve`, or `Verdict: Needs your call: <one sentence why>`.
+block: `Verdict: Approve`, or `Verdict: Needs your call: <one sentence why>`
+(an unclosed review block uses `Verdict: Reopen — <what fell>` or
+`Verdict: Repair — <what fell>`).
 The findings follow. "Needs your call" is for anything the reviewer is not
 confident about, including a small fix it made itself that it would rather have
 a human glance at. A wrong "Approve" costs more than a held ticket.

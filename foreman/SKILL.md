@@ -100,10 +100,12 @@ against the outcome: a `to-review` whose last message admits a skipped test, a
 merge whose review raised something it then waved through, a `blocked` question
 the proxy can answer (section 4). One line in chat and in the notes file: what
 the stage did and anything that looks wrong.
-**At the second reopen, diagnose before relaunching that ticket.** The driver
+**At the second reopen — or a reopen after `Verdict: Repair` — diagnose before relaunching that ticket.** The driver
 parks it as `blocked` and continues other tickets. Read both review blocks and
 the intervening diff; record `Reopen diagnosis: <cause>; <next action>` under
-`## Comments`, with evidence. A new implementation defect goes to stage 2; an
+`## Comments`, with evidence. (If the driver parked `blocked` because a review
+tried to close an unclosed `Repair plan:` without independent review, require
+an independent review or revert before resuming.) A new implementation defect goes to stage 2; an
 old defect missed by review gets one consolidated review of the affected paths
 before the next implementation; a contract gap goes to stage 1/proxy; a regression
 caused by review advice requires correcting that advice first. Causes can coexist.
@@ -199,7 +201,7 @@ the one restart of section 3.
 
 ## 5. Summary (when the task ends)
 
-Stop the check-ins. Attribute reopened tickets, fixes made during review, and newly confirmed
+Stop the check-ins. Attribute reopened tickets, stage-3 repairs, fixes made during review, and newly confirmed
 post-approval findings first (section 6); when it owes a report (section 7), write and commit that next.
 
 Every run, report or not, commits the run log. The driver keeps
@@ -273,8 +275,8 @@ review record required by ticket-flow; absence is a pending integration conditio
 ## 6. Finding attribution
 
 A reopen rate says a ticket came back, not whose fault it was. Every `reopened`
-review row of this run gets each of its findings labelled, so the scoreboard can
-charge the implementer only for what was the implementer's.
+or `repaired` review row of this run gets each of its findings labelled, so the
+scoreboard can charge the implementer only for what was the implementer's.
 
 A review that merges can hide the same miss: it writes the missing test or meets
 the criterion itself instead of reopening. Every finding a merging
@@ -322,9 +324,12 @@ run's other tracker changes:
     | When | ID | Round | Implementer | Reviewer | Label | Finding | Why | Discovery | Origin | Review miss | Review churn |
     |---|---|---|---|---|---|---|---|---|---|---|---|
 
-Use `Discovery: ticket-review` for the existing reopen/fixed-in-review records.
-`Round` is the ticket's Nth reopened review row from the log's beginning, not
-this run's; `0` is the merging review's fixes. Spell models as the run log does.
+Use `Discovery: ticket-review` for the existing reopen/repair/fixed-in-review records.
+`Round` is the ticket's Nth `reopened` or `repaired` review row from the log's
+beginning, not this run's; `0` is the merging review's fixes. For a round that
+reviews a `Verdict: Repair`, set `Implementer` to `<R1 model> (repair)` and use
+`Origin` to state whether the finding lies in the repair diff or predates it.
+Spell models as the run log does.
 `Origin` links the responsible ticket and reviewed commit when known; otherwise
 `unknown`. `Review miss` and `Review churn` are each `yes`, `no`, or `unknown`,
 with evidence in `Why`. Preserve the S1/S2/S3 attribution: a review miss can also
